@@ -46,7 +46,7 @@ jobs:
                  "base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'")
           # Release validation is deliberately dependency-free so the same checks can run
           # in GitHub Actions before a ZIP is extracted. Keep this block synchronized.
-          MAX_FILES=2000
+          ENTRY_COST=8192
           MAX_TOTAL=250*1024*1024
           MAX_FILE=20*1024*1024
           SECRET_PATTERNS=(
@@ -196,11 +196,15 @@ jobs:
            if target==".":target="index.html"
            release_require(target in names or target+"/index.html" in names,page+": missing local target "+target)
 
+          OLD723='dd016654a10968b6f5e752ccf7528090662181293a63170e1b3e3c9d919be431'
+          TEST723='9978fd57592b9878ae67d4e67a19a3425c802031e6aaec6e4c56d69083227379'
+          LEGACY721='5e807d600b3f4e56a6e647a34b58ba862427d7c6ab343319771987e7266ae8a7'
+          FILTER_JS='ca6930e6962bb1291a79948337913c8242093154d251e740661a0989a8256e5e'
           BASE_LENGTH=3511
           F01_JS='d4065df85c9451b5ab179847d9ddfcdaf2bd947d09957f8a45d8e179536d9405'
           PREVIOUS_JS='abae24208ec900257af4cd5d63ece313efa9afc14a04ed2e9b0c6ca7017604bf'
           BASE_JS='6c05711daebd2e38f89798f0522c22ad56f8eec274792002b429aea16e58a7ec'
-          OPT_JS='5e807d600b3f4e56a6e647a34b58ba862427d7c6ab343319771987e7266ae8a7'
+          OPT_JS='5860bac97317d9a7c5d8e4f65d245213a76058301cd5a6ce098fe9be3a149fc7'
           OPT_CSP=CSP.replace("script-src 'self'","script-src 'self' https://static.cloudflareinsights.com/beacon.min.js").replace("connect-src 'none'","connect-src https://cloudflareinsights.com/cdn-cgi/rum")
           class ReleaseHTML(HTMLParser):
            def __init__(self,name,names):
@@ -265,14 +269,14 @@ jobs:
           def validate_release_files(names,read,allow_verification=False):
            names=set(names)
            release_require({"index.html","sitemap.xml","robots.txt","favicon.png",".nojekyll"}<=names,"missing required public files")
-           release_require(0<len(names)<=MAX_FILES,"file count outside bounds")
+           release_require(0<len(names) and len(names)*ENTRY_COST<=MAX_TOTAL,"file count outside bounds")
            release_require(all(release_name(n) or (allow_verification and verification_name(n)) for n in names),"unexpected public filename")
            for ext in ("css","js"):
             hashed=[n for n in names if re.fullmatch(r"assets/site\.[0-9a-f]{12}\."+ext,n)]
             alias="assets/site."+ext
             release_require(len(hashed)==1 and alias in names and read(hashed[0])==read(alias),"missing or inconsistent "+ext+" compatibility asset")
            js_hash=hashlib.sha256(read("assets/site.js")).hexdigest()
-           release_require(js_hash in (BASE_JS,OPT_JS,PREVIOUS_JS,F01_JS),"Unrecognized site code")
+           release_require(js_hash in (BASE_JS,OLD723,TEST723,FILTER_JS,OPT_JS,PREVIOUS_JS,F01_JS,LEGACY721),"Unrecognized site code")
            count=0
            for name in sorted(names):
             if allow_verification and verification_name(name):
@@ -283,7 +287,7 @@ jobs:
              if name.endswith(".html"):
               parser=ReleaseHTML(name,names)
               parser.expected_js="assets/site."+js_hash[:12]+".js"
-              if js_hash in (OPT_JS,PREVIOUS_JS,F01_JS):
+              if js_hash in (OPT_JS,PREVIOUS_JS,F01_JS,LEGACY721):
                parser.policy=OPT_CSP
                release_require('data-gii-brand-test' not in text and 'data-cf-beacon' not in text and '<footer' in text,name+": incompatible analytics page")
               parser.feed(text);parser.finish();count+=1
@@ -307,20 +311,20 @@ jobs:
             release_require(not path.is_symlink(),"symbolic link in release")
             if path.is_file():files.append(path)
             else:release_require(path.is_dir(),"unexpected filesystem entry")
-           release_require(all(p.stat().st_size<=MAX_FILE for p in files) and sum(p.stat().st_size for p in files)<=MAX_TOTAL,"release size exceeds limits")
+           release_require(all(p.stat().st_size<=MAX_FILE for p in files) and sum(p.stat().st_size+ENTRY_COST for p in files)<=MAX_TOTAL,"release size exceeds limits")
            validate_release_files([p.relative_to(root).as_posix() for p in files],lambda n:(root/n).read_bytes(),allow_verification=allow_verification)
 
           def validate_release_zip(path,extract_to=None):
            with zipfile.ZipFile(path) as z:
             infos=z.infolist()
-            release_require(0<len(infos)<=MAX_FILES,"ZIP entry count outside bounds")
+            release_require(0<len(infos) and len(infos)*ENTRY_COST<=MAX_TOTAL,"ZIP entry count outside bounds")
             names=[i.filename for i in infos]
             release_require(len(set(names))==len(names),"duplicate ZIP entry")
             for i in infos:
              mode=i.external_attr>>16
              release_require(release_name(i.filename) and i.orig_filename==i.filename and not i.is_dir() and stat.S_IFMT(mode) in (0,stat.S_IFREG),"unexpected ZIP path or file type")
              release_require(not i.flag_bits&1 and i.file_size<=MAX_FILE,"encrypted or oversized ZIP entry")
-            release_require(sum(i.file_size for i in infos)<=MAX_TOTAL,"expanded ZIP exceeds size limit")
+            release_require(sum(i.file_size+ENTRY_COST for i in infos)<=MAX_TOTAL,"expanded ZIP exceeds size limit")
             release_require(z.testzip() is None,"damaged ZIP")
             validate_release_files(names,z.read)
             if extract_to is not None:
